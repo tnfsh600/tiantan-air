@@ -119,6 +119,25 @@
   }
   .legend b { color: var(--ink); font-weight: 700; margin-right: .3rem; }
   .legend .item { display: inline-flex; align-items: center; gap: .5rem; }
+  /* PM2.5 標準階段切換 */
+  .stage { margin-left: auto; display: inline-flex; align-items: center; gap: .6rem; }
+  .stage .lbl { color: var(--ink-2); font-size: .92rem; white-space: nowrap; }
+  .seg { display: inline-flex; border: 1px solid var(--wood); border-radius: 4px; overflow: hidden; background: var(--card); }
+  .seg button {
+    font: inherit; font-size: .92rem; line-height: 1.15; padding: .22rem .8rem; margin: 0;
+    border: 0; background: transparent; color: var(--ink); cursor: pointer; text-align: center; white-space: nowrap;
+  }
+  .seg button + button { border-left: 1px solid var(--hair); }
+  .seg button small { font-size: .8rem; color: var(--ink-2); margin-left: .3rem; }
+  .seg button[aria-pressed="true"] { background: var(--wood); color: var(--ink-on-wood); font-weight: 700; }
+  .seg button[aria-pressed="true"] small { color: var(--brass-hi); font-weight: 500; }
+  .seg button:hover:not([aria-pressed="true"]) { background: #f1e9dc; }
+  .seg button:focus-visible { outline: 2px solid var(--brass); outline-offset: -3px; }
+  .stage-badge {
+    padding: .22rem .8rem; border: 1px solid var(--wood); border-radius: 4px; background: var(--card);
+    font-size: .92rem; white-space: nowrap;
+  }
+  .stage-badge b { font-weight: 700; }
   .dot { width: 1.6rem; height: 1.6rem; border-radius: 50%; display: inline-grid; place-items: center; flex: none; }
   .dot svg { width: 72%; height: 72%; }
 
@@ -207,7 +226,7 @@
 
   /* ---------- 直立平板、直立螢幕：三點上下排列，卡片左燈號、右數值 ---------- */
   @media (max-width: 899px), (orientation: portrait) and (max-width: 1299px) {
-    :root { font-size: clamp(13px, min(1.9vw, 1.3vh), 26px); }
+    :root { font-size: clamp(13px, min(1.9vw, 1.27vh), 26px); }
     .roof { height: 3.1rem; }
     .titles h1 { font-size: 1.8rem; }
     .grid { grid-template-columns: 1fr; gap: 1rem; }
@@ -240,6 +259,9 @@
     .clock .upd { margin: 0; }
     main { padding: 1rem; }
     .legend { flex-direction: column; align-items: flex-start; gap: .5rem; font-size: .92rem; }
+    .stage { margin-left: 0; margin-top: .3rem; flex-direction: column; align-items: flex-start; gap: .35rem; width: 100%; }
+    .seg { width: 100%; }
+    .seg button { flex: 1; padding: .4rem .3rem; }
     .card-body { display: flex; }
     .card-main { border-left: 0; }
     .card-main > .env { display: flex; }
@@ -370,6 +392,21 @@
   var NAME = { pm25: '細懸浮微粒 PM2.5', co2: '二氧化碳 CO₂' };
   var DIGITS = { pm25: 1, co2: 0 };
 
+  // PM2.5 分階段標準（µg/m³）：紅燈門檻 75 → 50 → 35，逐步加嚴。
+  //   黃燈起點取「下一階段的紅燈值」；第三階段取 WHO 過渡期目標 IT-4（25）。
+  //   可在 config.js 以 pm25Stages 覆寫，defaultStage 指定預設階段。
+  var STAGES = (CFG.pm25Stages && CFG.pm25Stages.length) ? CFG.pm25Stages : [
+    { name: '第一階段', goodMax: 50, fairMax: 75, ref: 'WHO 空氣品質指引過渡期目標 IT-1' },
+    { name: '第二階段', goodMax: 35, fairMax: 50, ref: 'WHO 空氣品質指引過渡期目標 IT-2' },
+    { name: '第三階段', goodMax: 25, fairMax: 35, ref: '室內空氣品質標準' }
+  ];
+  var LOCK = params.get('lock') === '1';          // 公共螢幕用：隱藏切換按鈕
+  var STORE_KEY = 'tiantan_pm25_stage';
+  function validStage(n) { n = parseInt(n, 10); return (n >= 1 && n <= STAGES.length) ? n : null; }
+  function storedStage() { try { return localStorage.getItem(STORE_KEY); } catch (e) { return null; } }
+  function saveStage(n) { try { localStorage.setItem(STORE_KEY, String(n)); } catch (e) { /* 無痕模式等 */ } }
+  var stage = validStage(params.get('stage')) || (!LOCK && validStage(storedStage())) || validStage(CFG.defaultStage) || 1;
+
   var refreshMs = 60000, timer = null, lastData = null, lastOkAt = null;
 
   // ---------- 工具 ----------
@@ -407,7 +444,67 @@
     document.getElementById('legend').innerHTML =
       '<span class="item">' + icon('good') + '<b>良好</b>可安心參拜</span>' +
       '<span class="item">' + icon('fair') + '<b>注意</b>長者、孩童與心肺疾病者建議減少久留</span>' +
-      '<span class="item">' + icon('poor') + '<b>不佳</b>建議縮短停留、可戴口罩</span>';
+      '<span class="item">' + icon('poor') + '<b>不佳</b>建議縮短停留、可戴口罩</span>' +
+      '<div class="stage" id="stage"></div>';
+    renderStage();
+  }
+
+  function renderStage() {
+    var el = document.getElementById('stage');
+    if (!el) return;
+    var cur = STAGES[stage - 1];
+    if (LOCK) {
+      el.innerHTML = '<span class="stage-badge">PM2.5 標準　<b>' + esc(cur.name) + '</b>（紅燈 &gt; ' + cur.fairMax + '）</span>';
+      return;
+    }
+    el.innerHTML = '<span class="lbl" id="stage-lbl">PM2.5 標準</span>' +
+      '<div class="seg" role="group" aria-labelledby="stage-lbl">' +
+      STAGES.map(function (st, i) {
+        return '<button type="button" data-stage="' + (i + 1) + '" aria-pressed="' + (i + 1 === stage) + '">' +
+          esc(st.name) + '<small>紅 &gt; ' + st.fairMax + '</small></button>';
+      }).join('') + '</div>';
+  }
+
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('.seg button[data-stage]');
+    if (!b) return;
+    var n = validStage(b.getAttribute('data-stage'));
+    if (!n || n === stage) return;
+    stage = n; saveStage(n);
+    renderStage();
+    if (lastData) render(lastData);
+  });
+
+  // 依目前階段重新判定燈號（伺服器回傳的原始讀值在前端重算，不必重新部署 Apps Script）
+  var RANK = { none: -1, good: 0, fair: 1, poor: 2 };
+  function levelBy(t, v) {
+    if (v == null || !isFinite(v) || !t) return 'none';
+    return v <= t.goodMax ? 'good' : v <= t.fairMax ? 'fair' : 'poor';
+  }
+  function thresholdsFor(data) {
+    var base = (data && data.thresholds) || DEMO_DATA.thresholds;
+    var p = base.pm25 || {}, st = STAGES[stage - 1];
+    return {
+      pm25: { goodMax: st.goodMax, fairMax: st.fairMax, unit: p.unit || 'µg/m³',
+              scaleMin: 0, scaleMax: Math.max(p.scaleMax || 150, st.fairMax * 1.6) },
+      co2: base.co2
+    };
+  }
+  function applyLevels(data, th) {
+    var basis = data.colorBy === 'hour' ? 'hour' : 'now';
+    return data.sites.map(function (s) {
+      if (!s.readings || s.status === 'offline') return s;
+      var r = {};
+      Object.keys(s.readings).forEach(function (k) { r[k] = Object.assign({}, s.readings[k]); });
+      var level = 'none', driver = null;
+      ['pm25', 'co2'].forEach(function (k) {
+        var x = r[k] || (r[k] = {});
+        var v = x[basis] != null ? x[basis] : x.now;
+        x.level = levelBy(th[k], v);
+        if (RANK[x.level] > RANK[level]) { level = x.level; driver = k; }
+      });
+      return Object.assign({}, s, { readings: r, level: level, driver: driver });
+    });
   }
 
   function meter(key, v, th, right) {
@@ -470,13 +567,14 @@
   }
 
   function render(data) {
-    var th = data.thresholds;
-    document.getElementById('grid').innerHTML = data.sites.map(function (s) { return card(s, th); }).join('');
+    var th = thresholdsFor(data), st = STAGES[stage - 1];
+    var sites = applyLevels(data, th);
+    document.getElementById('grid').innerHTML = sites.map(function (s) { return card(s, th); }).join('');
     var basis = data.colorBy === 'hour' ? '本小時平均值' : '即時讀值';
     document.getElementById('note').innerHTML =
-      '<b>燈號依據</b>　PM2.5（µg/m³）：≤ ' + th.pm25.goodMax + ' 綠、≤ ' + th.pm25.fairMax + ' 黃、更高為紅，採環境部空氣品質指標（AQI）分級；' +
-      'CO₂（ppm）：≤ ' + th.co2.goodMax + ' 綠、≤ ' + th.co2.fairMax + ' 黃、更高為紅，依室內空氣品質標準。' +
-      '每個監測點取兩者中較差的燈號。<br>看板依' + basis + '判定，法規標準以 8 或 24 小時平均值認定，僅供參考。資料來源：天壇現場監測儀器。';
+      '<b>燈號依據</b>　PM2.5（µg/m³）' + esc(st.name) + '：≤ ' + th.pm25.goodMax + ' 綠、≤ ' + th.pm25.fairMax + ' 黃、&gt; ' + th.pm25.fairMax + ' 紅。' +
+      '紅燈門檻 75 → 50 → 35 依序為 WHO 2021 空氣品質指引過渡期目標 IT-1、IT-2 與室內空氣品質標準（24 小時值），黃燈起點為下一階段紅燈值（第三階段取 WHO IT-4 的 25）。' +
+      'CO₂（ppm）：≤ ' + th.co2.goodMax + ' 綠、≤ ' + th.co2.fairMax + ' 黃、&gt; ' + th.co2.fairMax + ' 紅（室內空氣品質標準）。各點取兩者較差者；看板依' + basis + '判定，僅供參考。';
   }
 
   function renderAllOffline(msg) {
